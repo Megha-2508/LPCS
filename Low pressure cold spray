@@ -1,0 +1,443 @@
+import pandas as pd
+import statsmodels.formula.api as smf
+import statsmodels.api as sm
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+# If needed, install first:
+# pip install pandas openpyxl statsmodels matplotlib seaborn
+
+# -----------------------------
+# Load Excel data
+# -----------------------------
+file_path = r"C:\Users\Megha Mitra\Desktop\B.Tech Final year project\Experimental Data.xlsx"
+
+raw = pd.read_excel(file_path, sheet_name="Sheet2")
+
+# Remove variable/unit rows and keep only experimental rows
+df = raw[pd.to_numeric(raw["Thickness"], errors="coerce").notna()].copy()
+
+# Convert to numeric
+df["Temperature"] = pd.to_numeric(df["Temperature"])
+df["Pressure"] = pd.to_numeric(df["Pressure"])
+df["Scanning Speed"] = pd.to_numeric(df["Scanning Speed"])
+df["Thickness"] = pd.to_numeric(df["Thickness"])
+
+# Rename columns
+df = df.rename(columns={
+    "Temperature": "Temperature_actual",
+    "Pressure": "Pressure_actual",
+    "Scanning Speed": "ScanningSpeed_actual",
+    "Thickness": "t"
+})
+
+# -----------------------------
+# Code actual factor levels
+# -----------------------------
+# Temperature: 300, 400, 500 -> -1, 0, 1
+# Pressure: 6, 7, 8 -> -1, 0, 1
+# Scanning speed: 500, 750, 1000 -> -1, 0, 1
+
+df["T"] = (df["Temperature_actual"] - 400) / 100
+df["P"] = (df["Pressure_actual"] - 7) / 1
+df["SS"] = (df["ScanningSpeed_actual"] - 750) / 250
+
+# -----------------------------
+# Regression model
+# -----------------------------
+model = smf.ols(
+    "t ~ T + P + SS + I(T**2) + I(P**2) + I(SS**2) + T:P + T:SS + P:SS",
+    data=df
+).fit()
+
+print(model.summary())
+
+# -----------------------------
+# ANOVA table
+# -----------------------------
+anova_table = sm.stats.anova_lm(model, typ=2)
+print("\nANOVA Table:")
+print(anova_table)
+
+# -----------------------------
+# Effectiveness of main parameters only
+# -----------------------------
+main_effects = anova_table.loc[["T", "P", "SS"]].copy()
+
+main_effects["Contribution_%"] = (
+    main_effects["sum_sq"] / main_effects["sum_sq"].sum()
+) * 100
+
+print("\nEffectiveness of Main Parameters:")
+print(main_effects[["sum_sq", "Contribution_%"]])
+
+plt.figure(figsize=(7, 5))
+
+sns.barplot(
+    x=main_effects.index,
+    y=main_effects["Contribution_%"],
+    palette="viridis"
+)
+
+plt.xlabel("Parameter")
+plt.ylabel("Effectiveness / Contribution (%)")
+plt.title("Effectiveness of Main Parameters on Thickness")
+plt.tight_layout()
+plt.show()
+
+
+# -----------------------------
+# Coefficients
+# -----------------------------
+coefficients = pd.DataFrame({
+    "Coefficient": model.params,
+    "Std_Error": model.bse,
+    "t_value": model.tvalues,
+    "p_value": model.pvalues
+})
+
+print("\nCoefficients:")
+print(coefficients)
+
+# -----------------------------
+# Predictions and residuals
+# -----------------------------
+df["Predicted_t"] = model.predict(df)
+df["Residual"] = df["t"] - df["Predicted_t"]
+
+print("\nActual vs Predicted:")
+print(df[[
+    "Temperature_actual",
+    "Pressure_actual",
+    "ScanningSpeed_actual",
+    "T",
+    "P",
+    "SS",
+    "t",
+    "Predicted_t",
+    "Residual"
+]])
+
+# -----------------------------
+# Regression equation
+# -----------------------------
+print("\nRegression equation in coded variables:")
+equation_terms = []
+
+for term, coef in model.params.items():
+    if term == "Intercept":
+        equation_terms.append(f"{coef:.6f}")
+    else:
+        equation_terms.append(f"({coef:.6f})*{term}")
+
+print("t = " + " + ".join(equation_terms))
+
+# -----------------------------
+# Main effects plots
+# -----------------------------
+factors = [
+    ("Temperature_actual", "Temperature (°C)"),
+    ("Pressure_actual", "Pressure"),
+    ("ScanningSpeed_actual", "Scanning Speed")
+]
+
+fig, axes = plt.subplots(1, 3, figsize=(15, 4), sharey=True)
+
+for ax, (factor, label) in zip(axes, factors):
+    means = (
+        df.groupby(factor)["t"]
+        .mean()
+        .reset_index()
+        .sort_values(factor)
+    )
+
+    sns.lineplot(
+        data=means,
+        x=factor,
+        y="t",
+        marker="o",
+        linewidth=2,
+        markersize=8,
+        ax=ax
+    )
+
+    ax.set_xlabel(label)
+    ax.set_ylabel("Mean thickness, t (mm)")
+    ax.set_title(f"Main Effect of {label}")
+    ax.grid(True, linestyle="--", alpha=0.4)
+
+plt.suptitle("Main Effects Plot for Thickness", fontsize=14)
+plt.tight_layout()
+plt.savefig("Main_Effects_Plot.png", dpi=300, bbox_inches="tight")
+plt.show()
+
+
+# -----------------------------
+# Diagnostic plots
+# -----------------------------
+plt.figure(figsize=(6, 5))
+sns.scatterplot(x=df["t"], y=df["Predicted_t"])
+plt.plot(
+    [df["t"].min(), df["t"].max()],
+    [df["t"].min(), df["t"].max()],
+    "r--"
+)
+plt.xlabel("Actual thickness, t (mm)")
+plt.ylabel("Predicted thickness, t (mm)")
+plt.title("Actual vs Predicted Thickness")
+plt.tight_layout()
+plt.show()
+
+plt.figure(figsize=(6, 5))
+sns.scatterplot(x=df["Predicted_t"], y=df["Residual"])
+plt.axhline(0, color="red", linestyle="--")
+plt.xlabel("Predicted thickness, t (mm)")
+plt.ylabel("Residual")
+plt.title("Residuals vs Predicted")
+plt.tight_layout()
+plt.show()
+
+sm.qqplot(df["Residual"], line="45")
+plt.title("Normal Q-Q Plot of Residuals")
+plt.tight_layout()
+plt.show()
+
+# -----------------------------
+# Save output
+# -----------------------------
+with pd.ExcelWriter("Regression_Results.xlsx") as writer:
+    df.to_excel(writer, sheet_name="Predictions", index=False)
+    coefficients.to_excel(writer, sheet_name="Coefficients")
+    anova_table.to_excel(writer, sheet_name="ANOVA")
+
+print("Regression analysis complete. Results saved as Regression_Results.xlsx")
+
+# -----------------------------
+# Full regression model
+# -----------------------------
+full_formula = (
+    "t ~ T + P + SS + "
+    "I(T**2) + I(P**2) + I(SS**2) + "
+    "T:P + T:SS + P:SS"
+)
+
+full_model = smf.ols(full_formula, data=df).fit()
+
+print("\nFull Regression Model:")
+print(full_model.summary())
+
+# -----------------------------
+# ANOVA table for full model
+# -----------------------------
+anova_table = sm.stats.anova_lm(full_model, typ=2)
+
+print("\nFull Model ANOVA Table:")
+print(anova_table)
+
+# -----------------------------
+# Effectiveness / contribution of each parameter
+# -----------------------------
+anova_effects = anova_table.copy()
+
+anova_effects["Contribution_%"] = (
+    anova_effects["sum_sq"] / anova_effects["sum_sq"].sum()
+) * 100
+
+print("\nEffectiveness / Percentage Contribution:")
+print(anova_effects[["sum_sq", "Contribution_%", "PR(>F)"]])
+
+plt.figure(figsize=(10, 5))
+
+sns.barplot(
+    x=anova_effects.index,
+    y=anova_effects["Contribution_%"],
+    palette="viridis"
+)
+
+plt.xlabel("Model parameter")
+plt.ylabel("Effectiveness / Contribution (%)")
+plt.title("Effectiveness of Each Parameter on Thickness")
+plt.xticks(rotation=45, ha="right")
+plt.tight_layout()
+plt.show()
+
+# -----------------------------
+# Remove ineffective parameters
+# -----------------------------
+# A parameter is considered ineffective if p-value > 0.05
+alpha = 0.05
+
+significant_terms = (
+    anova_effects[
+        (anova_effects.index != "Residual") &
+        (anova_effects["PR(>F)"] <= alpha)
+    ]
+    .index
+    .tolist()
+)
+
+print("\nSignificant terms retained:")
+print(significant_terms)
+
+# If no term is significant, keep main effects as a minimum model
+if len(significant_terms) == 0:
+    significant_terms = ["T", "P", "SS"]
+
+# Convert ANOVA term names to formula terms
+refined_terms = []
+
+for term in significant_terms:
+    if term == "I(T ** 2)" or term == "I(T**2)":
+        refined_terms.append("I(T**2)")
+    elif term == "I(P ** 2)" or term == "I(P**2)":
+        refined_terms.append("I(P**2)")
+    elif term == "I(SS ** 2)" or term == "I(SS**2)":
+        refined_terms.append("I(SS**2)")
+    else:
+        refined_terms.append(term)
+
+refined_formula = "t ~ " + " + ".join(refined_terms)
+
+print("\nRefined model formula:")
+print(refined_formula)
+
+# -----------------------------
+# Refined regression model
+# -----------------------------
+refined_model = smf.ols(refined_formula, data=df).fit()
+
+print("\nRefined Regression Model:")
+print(refined_model.summary())
+
+# -----------------------------
+# ANOVA table for refined model
+# -----------------------------
+refined_anova_table = sm.stats.anova_lm(refined_model, typ=2)
+
+print("\nRefined Model ANOVA Table:")
+print(refined_anova_table)
+
+# -----------------------------
+# Refined coefficients
+# -----------------------------
+coefficients = pd.DataFrame({
+    "Coefficient": refined_model.params,
+    "Std_Error": refined_model.bse,
+    "t_value": refined_model.tvalues,
+    "p_value": refined_model.pvalues
+})
+
+print("\nRefined Coefficients:")
+print(coefficients)
+
+# -----------------------------
+# Refined predictions and residuals
+# -----------------------------
+df["Predicted_t"] = refined_model.predict(df)
+df["Residual"] = df["t"] - df["Predicted_t"]
+
+print("\nActual vs Predicted using Refined Model:")
+print(df[[
+    "Temperature_actual",
+    "Pressure_actual",
+    "ScanningSpeed_actual",
+    "T",
+    "P",
+    "SS",
+    "t",
+    "Predicted_t",
+    "Residual"
+]])
+
+# -----------------------------
+# Refined regression equation
+# -----------------------------
+print("\nRefined regression equation in coded variables:")
+
+equation_terms = []
+
+for term, coef in refined_model.params.items():
+    if term == "Intercept":
+        equation_terms.append(f"{coef:.6f}")
+    else:
+        equation_terms.append(f"({coef:.6f})*{term}")
+
+print("t = " + " + ".join(equation_terms))
+
+with pd.ExcelWriter("Regression_Results.xlsx") as writer:
+    df.to_excel(writer, sheet_name="Predictions", index=False)
+    coefficients.to_excel(writer, sheet_name="Coefficients")
+    refined_anova_table.to_excel(writer, sheet_name="Refined_ANOVA")
+    anova_table.to_excel(writer, sheet_name="Full_ANOVA")
+print("Refined regression analysis complete. Results updated in Regression Results.xlsx")
+
+# ==========================================
+# CONTOUR PLOTS FOR COATING THICKNESS (Ht)
+# ==========================================
+import numpy as np
+import matplotlib.pyplot as plt
+
+# Helper function to predict from final model
+# Function to create full quadratic dataframe for prediction
+def make_rsm_df(T, P, SS):
+    df = pd.DataFrame({
+        'T': T,
+        'P': P,
+        'SS': SS
+    })
+    df['T2'] = df['T']**2
+    df['P2'] = df['P']**2
+    df['SS2'] = df['SS']**2
+    df['TP'] = df['T']*df['P']
+    df['TSS'] = df['T']*df['SS']
+    df['PSS'] = df['P']*df['SS']
+    return df
+
+grid = 100
+T = np.linspace(-1,1,grid)
+P = np.linspace(-1,1,grid)
+Tg, Pg = np.meshgrid(T,P)
+
+df1 = make_rsm_df(Tg.ravel(), Pg.ravel(), SS=0)
+
+Z = refined_model.predict(df1).values.reshape(grid,grid)
+
+plt.figure()
+plt.contourf(Tg, Pg, Z, levels=50, cmap='jet')
+plt.colorbar(label="Coating Thickness")
+plt.xlabel("Temperature (coded)")
+plt.ylabel("Pressure (coded)")
+plt.title("Contour: Temperature vs Pressure")
+plt.show()
+
+P = np.linspace(-1,1,grid)
+S = np.linspace(-1,1,grid)
+Pg, Sg = np.meshgrid(P,S)
+
+df2 = make_rsm_df(T=0, P=Pg.ravel(), SS=Sg.ravel())
+
+Z = refined_model.predict(df2).values.reshape(grid,grid)
+
+plt.figure()
+plt.contourf(Pg, Sg, Z, levels=50, cmap='jet')
+plt.colorbar(label="Coating Thickness")
+plt.xlabel("Pressure (coded)")
+plt.ylabel("Scanning Speed (coded)")
+plt.title("Contour: Pressure vs Scanning Speed")
+plt.show()
+
+S = np.linspace(-1,1,grid)
+T = np.linspace(-1,1,grid)
+Sg, Tg = np.meshgrid(S,T)
+
+df3 = make_rsm_df(T=Tg.ravel(), P=0, SS=Sg.ravel())
+
+Z = refined_model.predict(df3).values.reshape(grid,grid)
+
+plt.figure()
+plt.contourf(Sg, Tg, Z, levels=50, cmap='jet')
+plt.colorbar(label="Coating Thickness")
+plt.xlabel("Scanning Speed (coded)")
+plt.ylabel("Temperature (coded)")
+plt.title("Contour: Scanning Speed vs Temperature")
+plt.show()
